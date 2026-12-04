@@ -31,13 +31,21 @@ jobs:
           }
           Get-Content -Raw -Encoding UTF8 .\ru.json | ConvertFrom-Json | Out-Null
           if (-not $?) { exit 1 }
+          $moduleTokens = $null
+          $moduleErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'DriverScan.psm1'), [ref]$moduleTokens, [ref]$moduleErrors) | Out-Null
+          if ($moduleErrors.Count -gt 0) {
+            $moduleErrors | ForEach-Object { Write-Error $_.ToString() }
+            exit 1
+          }
 
       - name: Build executable
         shell: powershell
         run: |
           New-Item -ItemType Directory -Force .\dist | Out-Null
           $localization = (Resolve-Path .\ru.json).Path
-          Invoke-PS2EXE -inputFile .\WindowsDriverHelper.ps1 -outputFile .\dist\WindowsDriverHelper.exe -noConsole -STA -DPIAware -title 'Помощник драйверов Windows 11' -description 'Диагностика устройств и драйверов Windows 11' -product 'Помощник драйверов' -version '1.0.1.0' -embedFiles @{'.\ru.json' = $localization}
+          $scanModule = (Resolve-Path .\DriverScan.psm1).Path
+          Invoke-PS2EXE -inputFile .\WindowsDriverHelper.ps1 -outputFile .\dist\WindowsDriverHelper.exe -noConsole -STA -DPIAware -title 'Windows 11 Driver Helper' -description 'Windows 11 device and driver diagnostics' -product 'Windows Driver Helper' -version '1.0.2.0' -embedFiles @{'.\ru.json' = $localization; '.\DriverScan.psm1' = $scanModule}
 
       - name: Smoke test executable
         shell: powershell

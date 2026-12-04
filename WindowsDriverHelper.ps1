@@ -623,25 +623,8 @@ $script:Pages['updates'] = $updatesPage
 $script:Pages['recommendations'] = $recommendationsPage
 Set-Page 'overview'
 
-$scanWorker = New-Object System.ComponentModel.BackgroundWorker
-$scanWorker.add_DoWork({
-    param($sender, $eventArgs)
-    $eventArgs.Result = Invoke-SystemScan
-})
-$scanWorker.add_RunWorkerCompleted({
-    param($sender, $eventArgs)
-    $scanButton.Enabled = $true
-    if ($eventArgs.Error) {
-        if ($script:SmokeTestMode -and $script:SmokeResultPath) {
-            [System.IO.File]::WriteAllText($script:SmokeResultPath, ('ERROR: ' + $eventArgs.Error.ToString()))
-            $form.Close()
-            return
-        }
-        $statusLabel.Text = T('ScanFailed')
-        [System.Windows.Forms.MessageBox]::Show(($eventArgs.Error.Message), (T('AppTitle')), [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
-        return
-    }
-    $script:CurrentScan = $eventArgs.Result
+function Complete-SystemScan($ScanResult) {
+    $script:CurrentScan = $ScanResult
     $drivers = @($script:CurrentScan.Drivers)
     $attentionCount = @($drivers | Where-Object { $_.State -ne 'ok' }).Count
     $deviceValue = [string]$drivers.Count
@@ -669,23 +652,83 @@ $scanWorker.add_RunWorkerCompleted({
     if ($script:SmokeTestMode -and $script:SmokeResultPath) {
         [System.IO.File]::WriteAllText($script:SmokeResultPath, 'OK')
         $form.Close()
-        return
+    }
+}
+
+function Start-SystemScan {
+    if ($script:ScanAsyncResult -and -not $script:ScanAsyncResult.IsCompleted) { return }
+    $scanButton.Enabled = $false
+    $statusLabel.Text = T('Working')
+    try {
+        $script:ScanRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+        $script:ScanRunspace.ApartmentState = [System.Threading.ApartmentState]::MTA
+        $script:ScanRunspace.Open()
+        $script:ScanPowerShell = [System.Management.Automation.PowerShell]::Create()
+        $script:ScanPowerShell.Runspace = $script:ScanRunspace
+        $modulePath = Join-Path $script:AppRoot 'DriverScan.psm1'
+        $script:ScanPowerShell.AddScript('param($ModulePath, $SkipWindowsUpdate); Import-Module -Name $ModulePath -Force; Invoke-SystemScan -SkipWindowsUpdate:$SkipWindowsUpdate') | Out-Null
+        $script:ScanPowerShell.AddArgument($modulePath) | Out-Null
+        $script:ScanPowerShell.AddArgument([bool]$script:SmokeTestMode) | Out-Null
+        $script:ScanAsyncResult = $script:ScanPowerShell.BeginInvoke()
+        $script:ScanTimer.Start()
+    } catch {
+        $scanButton.Enabled = $true
+        $statusLabel.Text = T('ScanFailed')
+        if ($script:SmokeTestMode -and $script:SmokeResultPath) {
+            [System.IO.File]::WriteAllText($script:SmokeResultPath, ('ERROR: ' + $_.Exception.ToString()))
+            $form.Close()
+        } else {
+            [System.Windows.Forms.MessageBox]::Show($_.Exception.ToString(), (T('AppTitle')), [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
+        }
+    }
+}
+
+$script:ScanRunspace = $null
+$script:ScanPowerShell = $null
+$script:ScanAsyncResult = $null
+$script:ScanTimer = New-Object System.Windows.Forms.Timer
+$script:ScanTimer.Interval = 250
+$script:ScanTimer.add_Tick({
+    if (-not $script:ScanAsyncResult -or -not $script:ScanAsyncResult.IsCompleted) { return }
+    $script:ScanTimer.Stop()
+    try {
+        $scanOutput = @($script:ScanPowerShell.EndInvoke($script:ScanAsyncResult))
+        if ($script:ScanPowerShell.HadErrors) { throw $script:ScanPowerShell.Streams.Error[0] }
+        if ($scanOutput.Count -eq 0) { throw 'The scan returned no result.' }
+        Complete-SystemScan $scanOutput[0]
+    } catch {
+        $scanButton.Enabled = $true
+        $statusLabel.Text = T('ScanFailed')
+        if ($script:SmokeTestMode -and $script:SmokeResultPath) {
+            [System.IO.File]::WriteAllText($script:SmokeResultPath, ('ERROR: ' + $_.Exception.ToString()))
+            $form.Close()
+        } else {
+            [System.Windows.Forms.MessageBox]::Show($_.Exception.ToString(), (T('AppTitle')), [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
+        }
+    } finally {
+        if ($script:ScanPowerShell) { $script:ScanPowerShell.Dispose() }
+        if ($script:ScanRunspace) { $script:ScanRunspace.Close(); $script:ScanRunspace.Dispose() }
+        $script:ScanPowerShell = $null
+        $script:ScanRunspace = $null
+        $script:ScanAsyncResult = $null
     }
 }.GetNewClosure())
 
-$scanButton.add_Click({
-    if ($scanWorker.IsBusy) { return }
-    $scanButton.Enabled = $false
-    $statusLabel.Text = T('Working')
-    $scanWorker.RunWorkerAsync()
-}.GetNewClosure())
-
-$form.add_Shown({
-    $form.BeginInvoke([System.Action]{
-        $scanButton.Enabled = $false
-        $statusLabel.Text = T('Working')
-        $scanWorker.RunWorkerAsync()
-    }) | Out-Null
+$scanButton.add_Click({ Start-SystemScan }.GetNewClosure())
+$form.add_Shown({ Start-SystemScan }.GetNewClosure())
+$form.add_FormClosed({
+    $script:ScanTimer.Stop()
+    if ($script:ScanPowerShell) {
+        if ($script:ScanAsyncResult -and -not $script:ScanAsyncResult.IsCompleted) { $script:ScanPowerShell.Stop() }
+        $script:ScanPowerShell.Dispose()
+        $script:ScanPowerShell = $null
+    }
+    if ($script:ScanRunspace) {
+        $script:ScanRunspace.Close()
+        $script:ScanRunspace.Dispose()
+        $script:ScanRunspace = $null
+    }
+    $script:ScanAsyncResult = $null
 }.GetNewClosure())
 
 [void]$form.ShowDialog()
