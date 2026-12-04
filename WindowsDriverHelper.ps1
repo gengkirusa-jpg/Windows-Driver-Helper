@@ -1,13 +1,18 @@
 $ErrorActionPreference = 'Stop'
 
+$script:AppRoot = $PSScriptRoot
+if (-not $script:AppRoot -and $ScriptRoot) { $script:AppRoot = $ScriptRoot }
+if (-not $script:AppRoot) { $script:AppRoot = Split-Path -Parent ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) }
+$script:TextPath = Join-Path $script:AppRoot 'ru.json'
+$jsonText = [System.IO.File]::ReadAllText($script:TextPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
+$script:Text = $jsonText | ConvertFrom-Json
+$script:SmokeTestMode = ($env:WDA_SMOKE_TEST -eq '1')
+$script:SmokeResultPath = $env:WDA_SMOKE_RESULT
+$script:CurrentScan = $null
+
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
-
-$script:TextPath = Join-Path $PSScriptRoot 'ru.json'
-$jsonText = [System.IO.File]::ReadAllText($script:TextPath, [System.Text.Encoding]::UTF8).TrimStart([char]0xFEFF)
-$script:Text = $jsonText | ConvertFrom-Json
-$script:CurrentScan = $null
 $script:Pages = @{}
 $script:NavButtons = @{}
 
@@ -176,7 +181,11 @@ function Get-AvailableDriverUpdates {
 function Invoke-SystemScan {
     $profile = Get-SystemProfile
     $drivers = Get-DriverRows
-    $driverUpdates = Get-AvailableDriverUpdates
+    if ($script:SmokeTestMode) {
+        $driverUpdates = [pscustomobject]@{ Items = @(); Error = '' }
+    } else {
+        $driverUpdates = Get-AvailableDriverUpdates
+    }
     return [pscustomobject]@{
         Profile = $profile
         Drivers = $drivers
@@ -623,6 +632,11 @@ $scanWorker.add_RunWorkerCompleted({
     param($sender, $eventArgs)
     $scanButton.Enabled = $true
     if ($eventArgs.Error) {
+        if ($script:SmokeTestMode -and $script:SmokeResultPath) {
+            [System.IO.File]::WriteAllText($script:SmokeResultPath, ('ERROR: ' + $eventArgs.Error.ToString()))
+            $form.Close()
+            return
+        }
         $statusLabel.Text = T('ScanFailed')
         [System.Windows.Forms.MessageBox]::Show(($eventArgs.Error.Message), (T('AppTitle')), [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
         return
@@ -652,6 +666,11 @@ $scanWorker.add_RunWorkerCompleted({
     Refresh-DriverList
     Refresh-UpdateList
     Show-Recommendations $profile
+    if ($script:SmokeTestMode -and $script:SmokeResultPath) {
+        [System.IO.File]::WriteAllText($script:SmokeResultPath, 'OK')
+        $form.Close()
+        return
+    }
 }.GetNewClosure())
 
 $scanButton.add_Click({

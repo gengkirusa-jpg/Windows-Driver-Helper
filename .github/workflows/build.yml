@@ -1,0 +1,72 @@
+name: Windows desktop build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install PS2EXE
+        shell: powershell
+        run: Install-Module -Name ps2exe -RequiredVersion 1.0.18 -Force -Scope CurrentUser -Repository PSGallery
+
+      - name: Validate source and localization
+        shell: powershell
+        run: |
+          $tokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD 'WindowsDriverHelper.ps1'), [ref]$tokens, [ref]$parseErrors) | Out-Null
+          if ($parseErrors.Count -gt 0) {
+            $parseErrors | ForEach-Object { Write-Error $_.ToString() }
+            exit 1
+          }
+          Get-Content -Raw -Encoding UTF8 .\ru.json | ConvertFrom-Json | Out-Null
+          if (-not $?) { exit 1 }
+
+      - name: Build executable
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force .\dist | Out-Null
+          $localization = (Resolve-Path .\ru.json).Path
+          Invoke-PS2EXE -inputFile .\WindowsDriverHelper.ps1 -outputFile .\dist\WindowsDriverHelper.exe -noConsole -STA -DPIAware -title 'Помощник драйверов Windows 11' -description 'Диагностика устройств и драйверов Windows 11' -product 'Помощник драйверов' -version '1.0.1.0' -embedFiles @{'.\ru.json' = $localization}
+
+      - name: Smoke test executable
+        shell: powershell
+        run: |
+          $resultFile = Join-Path $env:RUNNER_TEMP 'windows-driver-helper-smoke.txt'
+          Remove-Item $resultFile -Force -ErrorAction SilentlyContinue
+          $env:WDA_SMOKE_TEST = '1'
+          $env:WDA_SMOKE_RESULT = $resultFile
+          $process = Start-Process -FilePath (Resolve-Path .\dist\WindowsDriverHelper.exe).Path -PassThru
+          $deadline = (Get-Date).AddMinutes(3)
+          while (-not (Test-Path $resultFile) -and (Get-Date) -lt $deadline) {
+            $process.Refresh()
+            if ($process.HasExited) { throw "The executable exited before completing its scan (exit code $($process.ExitCode))." }
+            Start-Sleep -Seconds 1
+          }
+          if (-not (Test-Path $resultFile)) {
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            throw 'The executable did not finish its smoke test within three minutes.'
+          }
+          $result = Get-Content -Raw $resultFile
+          if ($result -ne 'OK') { throw "Smoke test failed: $result" }
+          $process.WaitForExit(15000) | Out-Null
+          if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+          Write-Host 'Executable launched, scanned system devices, and closed cleanly.'
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: WindowsDriverHelper-EXE
+          path: dist/WindowsDriverHelper.exe
+          if-no-files-found: error
+          retention-days: 30
