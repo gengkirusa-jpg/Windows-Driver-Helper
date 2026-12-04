@@ -513,9 +513,9 @@ $filterBox.Location = New-Object System.Drawing.Point(100, 11)
 $filterBox.Width = 190
 $filterBox.BackColor = [System.Drawing.Color]::FromArgb(31, 36, 46)
 $filterBox.ForeColor = [System.Drawing.Color]::White
-[void]$filterBox.Items.Add(T('FilterAll'))
-[void]$filterBox.Items.Add(T('FilterProblems'))
-[void]$filterBox.Items.Add(T('FilterInstalled'))
+[void]$filterBox.Items.Add((T('FilterAll')))
+[void]$filterBox.Items.Add((T('FilterProblems')))
+[void]$filterBox.Items.Add((T('FilterInstalled')))
 $filterBox.SelectedIndex = 0
 $driverToolbar.Controls.Add($filterBox)
 
